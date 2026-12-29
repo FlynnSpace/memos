@@ -1,27 +1,27 @@
-From ca6bf2564d0674f3d5d3691e31a3f180a04f21fd Mon Sep 17 00:00:00 2001
+From bbb17002096d1c086093334504fb2a09ddd555ec Mon Sep 17 00:00:00 2001
 From: Eidolux <FlynnSpace@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:24:55 +0700
 Subject: [PATCH] feat(web): copy a memo as plain text from its card and its
  menu
 
 ---
- .../MemoActionMenu/MemoActionMenu.tsx         |  8 ++-
+ .../MemoActionMenu/MemoActionMenu.tsx         |  7 +-
  .../MemoEditor/view/MemoContentView.tsx       |  8 +++
- .../components/CopyPlainTextButton.tsx        | 35 ++++++++++
+ .../components/CopyPlainTextButton.tsx        | 28 ++++++++
  .../MemoView/components/MemoHeader.tsx        |  2 +
- web/src/utils/plain-text.ts                   | 64 +++++++++++++++++++
+ web/src/utils/plain-text.ts                   | 67 +++++++++++++++++++
  web/tests/memo-action-menu.test.tsx           |  2 +-
  web/tests/plain-text.test.ts                  | 19 ++++++
- 7 files changed, 136 insertions(+), 2 deletions(-)
+ 7 files changed, 131 insertions(+), 2 deletions(-)
  create mode 100644 web/src/components/MemoView/components/CopyPlainTextButton.tsx
  create mode 100644 web/src/utils/plain-text.ts
  create mode 100644 web/tests/plain-text.test.ts
 
 diff --git a/web/src/components/MemoActionMenu/MemoActionMenu.tsx b/web/src/components/MemoActionMenu/MemoActionMenu.tsx
-index 4b604e4..7dbb5ba 100644
+index 4b604e4..7715b32 100644
 --- a/web/src/components/MemoActionMenu/MemoActionMenu.tsx
 +++ b/web/src/components/MemoActionMenu/MemoActionMenu.tsx
-@@ -13,13 +13,16 @@ import {
+@@ -13,6 +13,7 @@ import {
    FileTextIcon,
    LinkIcon,
    ListRestartIcon,
@@ -29,24 +29,23 @@ index 4b604e4..7dbb5ba 100644
    TrashIcon,
  } from "lucide-react";
  import { useState } from "react";
- import { Link } from "react-router-dom";
+@@ -20,6 +21,7 @@ import { Link } from "react-router-dom";
  import ConfirmDialog from "@/components/ConfirmDialog";
-+import i18n from "@/i18n";
  import { State } from "@/types/proto/api/common_pb";
  import { useTranslate } from "@/utils/i18n";
 +import { copyLabels, copyMemoAsPlainText } from "@/utils/plain-text";
  import { createMemoNavigationState } from "../MemoView/navigation";
  import { useMemoActionHandlers } from "./hooks";
  import type { MemoActionMenuProps } from "./types";
-@@ -90,7 +93,10 @@ const MemoActionMenu = (props: MemoActionMenuProps) => {
+@@ -90,7 +92,10 @@ const MemoActionMenu = (props: MemoActionMenuProps) => {
            {t("memo.copy-link")}
          </Menu.Item>
          <Menu.Item onClick={handleCopyContent} icon={<FileTextIcon />}>
 -          {t("memo.copy-content")}
-+          {copyLabels(i18n.language).copyMarkdown ?? t("memo.copy-content")}
++          {copyLabels().copyMarkdown ?? t("memo.copy-content")}
 +        </Menu.Item>
-+        <Menu.Item onClick={() => copyMemoAsPlainText(memo.content, i18n.language)} icon={<TextIcon />}>
-+          {copyLabels(i18n.language).copyPlainText}
++        <Menu.Item onClick={() => copyMemoAsPlainText(memo.content)} icon={<TextIcon />}>
++          {copyLabels().copyPlainText}
          </Menu.Item>
        </Menu.Popup>
      </Menu.SubmenuRoot>
@@ -78,13 +77,12 @@ index 82b0530..4bfc7d9 100644
            editorRef={setEditor}
 diff --git a/web/src/components/MemoView/components/CopyPlainTextButton.tsx b/web/src/components/MemoView/components/CopyPlainTextButton.tsx
 new file mode 100644
-index 0000000..b69000b
+index 0000000..1751ce4
 --- /dev/null
 +++ b/web/src/components/MemoView/components/CopyPlainTextButton.tsx
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,28 @@
 +import { Button, Tooltip } from "@usememos/ui";
 +import { CopyIcon } from "lucide-react";
-+import i18n from "@/i18n";
 +import { copyLabels, copyMemoAsPlainText } from "@/utils/plain-text";
 +import { useMemoViewContext } from "../MemoViewContext";
 +
@@ -95,19 +93,13 @@ index 0000000..b69000b
 + */
 +const CopyPlainTextButton = () => {
 +  const { memo } = useMemoViewContext();
-+  const label = copyLabels(i18n.language).copyPlainText;
++  const label = copyLabels().copyPlainText;
 +  return (
 +    <span className="flex sm:hidden sm:group-hover:flex sm:group-focus-within:flex">
 +      <Tooltip.Root>
 +        <Tooltip.Trigger
 +          render={
-+            <Button
-+              variant="ghost"
-+              size="sm"
-+              icon={<CopyIcon />}
-+              aria-label={label}
-+              onClick={() => copyMemoAsPlainText(memo.content, i18n.language)}
-+            />
++            <Button variant="ghost" size="sm" icon={<CopyIcon />} aria-label={label} onClick={() => copyMemoAsPlainText(memo.content)} />
 +          }
 +        />
 +        <Tooltip.Popup>{label}</Tooltip.Popup>
@@ -139,11 +131,12 @@ index e7e3ca2..8ef2cf0 100644
            // The audience is information, not an action: a hover card that a click or tap also opens.
 diff --git a/web/src/utils/plain-text.ts b/web/src/utils/plain-text.ts
 new file mode 100644
-index 0000000..d0c2e83
+index 0000000..4e8cffc
 --- /dev/null
 +++ b/web/src/utils/plain-text.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,67 @@
 +import copy from "copy-to-clipboard";
++import i18n from "i18next";
 +import { toast } from "@/lib/toast";
 +
 +/**
@@ -196,16 +189,18 @@ index 0000000..d0c2e83
 +};
 +
 +/** In languages other than English and Chinese the Markdown item keeps upstream's translated label. */
-+export const copyLabels = (language: string | undefined): { copyMarkdown?: string; copyPlainText: string; copiedPlainText: string } => {
++export const copyLabels = (
++  language: string | undefined = i18n.language,
++): { copyMarkdown?: string; copyPlainText: string; copiedPlainText: string } => {
 +  if (language?.startsWith("zh")) return LABELS.zh;
 +  if (language?.startsWith("en")) return LABELS.en;
 +  return { ...LABELS.en, copyMarkdown: undefined };
 +};
 +
 +/** Copies a memo's content as plain text and says so. */
-+export const copyMemoAsPlainText = (markdown: string, language: string | undefined) => {
++export const copyMemoAsPlainText = (markdown: string) => {
 +  copy(markdownToPlainText(markdown));
-+  toast.add({ title: copyLabels(language).copiedPlainText, type: "success" });
++  toast.add({ title: copyLabels().copiedPlainText, type: "success" });
 +};
 diff --git a/web/tests/memo-action-menu.test.tsx b/web/tests/memo-action-menu.test.tsx
 index d79fc61..93e57f4 100644
