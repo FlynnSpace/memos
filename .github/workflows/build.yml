@@ -23,11 +23,19 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # GitHub turns off a scheduled workflow after 60 days without commits; re-enabling it on
+      # every run keeps the daily check alive with no commits needed.
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable" || true
+
       - name: Check out patches
         uses: actions/checkout@v4
         with:
