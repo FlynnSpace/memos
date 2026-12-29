@@ -1,7 +1,9 @@
-name: Build custom image
+name: Build custom release
 
-# Builds the newest stable Memos release with the patches in patches/ applied, and pushes it
-# to ghcr.io/<owner>/memos:stable. Runs every day; does nothing when that build already exists.
+# Builds the newest stable Memos release with the patches in patches/ applied, and publishes
+# the linux/amd64 binary as a GitHub Release of this fork (same archive layout as upstream:
+# memos_<version>_linux_amd64.tar.gz + checksums.txt). Runs every day; does nothing when that
+# build already exists. The VPS picks it up with vps/memos-update.sh.
 
 on:
   schedule:
@@ -14,27 +16,29 @@ on:
       tag:
         description: "Upstream release tag to build (empty = newest stable)"
         required: false
-      force:
-        description: "Build even if this image already exists"
-        type: boolean
-        default: false
 
 concurrency:
   group: build-custom
   cancel-in-progress: false
 
 permissions:
-  contents: read
-  packages: write
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Resolve release and image tags
+      - name: Check out patches
+        uses: actions/checkout@v4
+        with:
+          ref: custom
+          path: .custom
+
+      - name: Resolve tags
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           tag="$INPUT_TAG"
           if [ -z "$tag" ]; then
@@ -42,83 +46,94 @@ jobs:
               | awk -F/ '{print $3}' | grep -E '^[0-9]{2}\.[0-9]{2}\.[0-9]+$' | sort -V | tail -1)"
           fi
           [ -n "$tag" ] || { echo "No stable release found"; exit 1; }
-          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          hash="$(cat .custom/patches/*.patch | sha256sum | cut -c1-8)"
+          release="$tag-custom.$hash"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/$owner/memos" >> "$GITHUB_OUTPUT"
-          echo "Upstream release: $tag"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          if gh release view "$release" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release $release already exists, nothing to do."
+          else
+            echo "Building $release"
+          fi
 
       - name: Check out upstream release
+        if: steps.meta.outputs.skip != 'true'
         uses: actions/checkout@v4
         with:
           repository: usememos/memos
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
-
-      - name: Check out patches
-        uses: actions/checkout@v4
-        with:
-          ref: custom
-          path: .custom
-
-      - name: Decide whether to build
-        id: check
-        env:
-          IMAGE: ${{ steps.meta.outputs.image }}
-          TAG: ${{ steps.meta.outputs.tag }}
-          FORCE: ${{ inputs.force }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          hash="$(cat .custom/patches/*.patch | sha256sum | cut -c1-8)"
-          image_tag="$TAG-custom.$hash"
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
-          if [ "$FORCE" != "true" ] && docker manifest inspect "$IMAGE:$image_tag" >/dev/null 2>&1; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "$IMAGE:$image_tag already exists, nothing to do."
-          fi
+          path: src
 
       - name: Apply patches
-        if: steps.check.outputs.skip != 'true'
+        if: steps.meta.outputs.skip != 'true'
+        working-directory: src
         run: |
           git config user.name "custom-build"
           git config user.email "custom-build@users.noreply.github.com"
-          git am --3way .custom/patches/*.patch || {
-            echo "::error::The patches no longer apply to ${{ steps.meta.outputs.tag }}. The running image is unchanged; update patches/ for this release."
-            git am --abort || true
+          git am --3way ../.custom/patches/*.patch || {
+            echo "::error::The patches no longer apply to ${{ steps.meta.outputs.tag }}. The server keeps running the previous build; update patches/ for this release."
             exit 1
           }
-          rm -rf .custom
 
-      - name: Setup web
-        if: steps.check.outputs.skip != 'true'
-        uses: ./.github/actions/setup-web
+      - name: Setup pnpm
+        if: steps.meta.outputs.skip != 'true'
+        uses: pnpm/action-setup@v4.2.0
+        with:
+          package_json_file: src/web/package.json
+
+      - name: Setup Node.js
+        if: steps.meta.outputs.skip != 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: src/web/pnpm-lock.yaml
 
       - name: Build frontend
-        if: steps.check.outputs.skip != 'true'
-        working-directory: web
-        run: pnpm release
+        if: steps.meta.outputs.skip != 'true'
+        working-directory: src/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run tests/plain-text.test.ts tests/memo-action-menu.test.tsx
+          pnpm release
 
-      - name: Set up QEMU
-        if: steps.check.outputs.skip != 'true'
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        if: steps.check.outputs.skip != 'true'
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build and push
-        if: steps.check.outputs.skip != 'true'
-        uses: docker/build-push-action@v6
+      - name: Setup Go
+        if: steps.meta.outputs.skip != 'true'
+        uses: actions/setup-go@v6
         with:
-          context: .
-          file: ./scripts/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          build-args: |
-            VERSION=${{ steps.meta.outputs.tag }}
-            COMMIT=${{ github.sha }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          push: true
-          tags: |
-            ${{ steps.meta.outputs.image }}:${{ steps.check.outputs.image_tag }}
-            ${{ steps.meta.outputs.image }}:stable
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Build binary
+        if: steps.meta.outputs.skip != 'true'
+        working-directory: src
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+          VERSION: ${{ steps.meta.outputs.tag }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          mkdir -p ../dist
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/usememos/memos/internal/version.Version=${VERSION} -X github.com/usememos/memos/internal/version.Commit=${commit} -extldflags '-static'" \
+            -tags netgo,osusergo -o ../dist/memos ./cmd/memos
+          cd ../dist
+          ./memos --version
+          tar czf "memos_${VERSION}_linux_amd64.tar.gz" memos
+          rm memos
+          sha256sum memos_*.tar.gz > checksums.txt
+
+      - name: Publish release
+        if: steps.meta.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.meta.outputs.release }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          gh release create "$RELEASE" dist/* \
+            --repo "$GITHUB_REPOSITORY" --target custom --latest \
+            --title "$RELEASE" \
+            --notes "Memos $TAG with this fork's patches (patches/ on the custom branch)."

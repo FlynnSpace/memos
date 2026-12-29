@@ -1,8 +1,33 @@
 #!/usr/bin/env bash
-# 一次性安装：把 Memos 切到自用版镜像，并设置每天自动检查更新（曼谷时间凌晨 4 点左右）。
+# 一次性安装（root 运行）：把 Memos 切到自用版，并设置每天曼谷时间 04:17 自动检查更新。
 set -euo pipefail
-curl -fsSL https://raw.githubusercontent.com/FlynnSpace/memos/custom/vps/memos-update.sh -o "$HOME/memos-update.sh"
-chmod +x "$HOME/memos-update.sh"
-"$HOME/memos-update.sh"
-(crontab -l 2>/dev/null | grep -v 'memos-update.sh' || true; echo "17 21 * * * $HOME/memos-update.sh >> $HOME/memos-update.log 2>&1") | crontab -
-echo "已设置每天自动更新，日志在 $HOME/memos-update.log，数据备份在 $HOME/memos-backups"
+curl -fsSL https://raw.githubusercontent.com/FlynnSpace/memos/custom/vps/memos-update.sh -o /usr/local/sbin/memos-update
+chmod 0755 /usr/local/sbin/memos-update
+
+cat >/etc/systemd/system/memos-update.service <<'UNIT'
+[Unit]
+Description=Update self-hosted Memos to the newest custom build
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/memos-update
+UNIT
+
+cat >/etc/systemd/system/memos-update.timer <<'UNIT'
+[Unit]
+Description=Daily check for a new custom Memos build
+
+[Timer]
+OnCalendar=*-*-* 04:17 Asia/Bangkok
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now memos-update.timer >/dev/null
+/usr/local/sbin/memos-update
+echo "已设置每天自动更新。查看记录：journalctl -u memos-update；数据备份在 /var/backups/memos"
