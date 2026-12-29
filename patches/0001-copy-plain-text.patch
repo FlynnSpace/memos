@@ -1,0 +1,209 @@
+From 78bb33aa938fe3a474d54e48b6d6d4068d4c2c17 Mon Sep 17 00:00:00 2001
+From: Eidolux <FlynnSpace@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 14:24:55 +0700
+Subject: [PATCH] feat(web): copy a memo as plain text from its card and its
+ menu
+
+---
+ .../MemoActionMenu/MemoActionMenu.tsx         |  8 ++-
+ .../components/CopyPlainTextButton.tsx        | 35 ++++++++++
+ .../MemoView/components/MemoHeader.tsx        |  2 +
+ web/src/utils/plain-text.ts                   | 64 +++++++++++++++++++
+ web/tests/plain-text.test.ts                  | 19 ++++++
+ 5 files changed, 127 insertions(+), 1 deletion(-)
+ create mode 100644 web/src/components/MemoView/components/CopyPlainTextButton.tsx
+ create mode 100644 web/src/utils/plain-text.ts
+ create mode 100644 web/tests/plain-text.test.ts
+
+diff --git a/web/src/components/MemoActionMenu/MemoActionMenu.tsx b/web/src/components/MemoActionMenu/MemoActionMenu.tsx
+index 4b604e4..7dbb5ba 100644
+--- a/web/src/components/MemoActionMenu/MemoActionMenu.tsx
++++ b/web/src/components/MemoActionMenu/MemoActionMenu.tsx
+@@ -13,13 +13,16 @@ import {
+   FileTextIcon,
+   LinkIcon,
+   ListRestartIcon,
++  TextIcon,
+   TrashIcon,
+ } from "lucide-react";
+ import { useState } from "react";
+ import { Link } from "react-router-dom";
+ import ConfirmDialog from "@/components/ConfirmDialog";
++import i18n from "@/i18n";
+ import { State } from "@/types/proto/api/common_pb";
+ import { useTranslate } from "@/utils/i18n";
++import { copyLabels, copyMemoAsPlainText } from "@/utils/plain-text";
+ import { createMemoNavigationState } from "../MemoView/navigation";
+ import { useMemoActionHandlers } from "./hooks";
+ import type { MemoActionMenuProps } from "./types";
+@@ -90,7 +93,10 @@ const MemoActionMenu = (props: MemoActionMenuProps) => {
+           {t("memo.copy-link")}
+         </Menu.Item>
+         <Menu.Item onClick={handleCopyContent} icon={<FileTextIcon />}>
+-          {t("memo.copy-content")}
++          {copyLabels(i18n.language).copyMarkdown ?? t("memo.copy-content")}
++        </Menu.Item>
++        <Menu.Item onClick={() => copyMemoAsPlainText(memo.content, i18n.language)} icon={<TextIcon />}>
++          {copyLabels(i18n.language).copyPlainText}
+         </Menu.Item>
+       </Menu.Popup>
+     </Menu.SubmenuRoot>
+diff --git a/web/src/components/MemoView/components/CopyPlainTextButton.tsx b/web/src/components/MemoView/components/CopyPlainTextButton.tsx
+new file mode 100644
+index 0000000..b69000b
+--- /dev/null
++++ b/web/src/components/MemoView/components/CopyPlainTextButton.tsx
+@@ -0,0 +1,35 @@
++import { Button, Tooltip } from "@usememos/ui";
++import { CopyIcon } from "lucide-react";
++import i18n from "@/i18n";
++import { copyLabels, copyMemoAsPlainText } from "@/utils/plain-text";
++import { useMemoViewContext } from "../MemoViewContext";
++
++/**
++ * Copying as plain text is the action used most, so it sits beside the reaction picker
++ * rather than inside the action menu, and shows the same way: always on touch screens,
++ * while the card is engaged on desktop.
++ */
++const CopyPlainTextButton = () => {
++  const { memo } = useMemoViewContext();
++  const label = copyLabels(i18n.language).copyPlainText;
++  return (
++    <span className="flex sm:hidden sm:group-hover:flex sm:group-focus-within:flex">
++      <Tooltip.Root>
++        <Tooltip.Trigger
++          render={
++            <Button
++              variant="ghost"
++              size="sm"
++              icon={<CopyIcon />}
++              aria-label={label}
++              onClick={() => copyMemoAsPlainText(memo.content, i18n.language)}
++            />
++          }
++        />
++        <Tooltip.Popup>{label}</Tooltip.Popup>
++      </Tooltip.Root>
++    </span>
++  );
++};
++
++export default CopyPlainTextButton;
+diff --git a/web/src/components/MemoView/components/MemoHeader.tsx b/web/src/components/MemoView/components/MemoHeader.tsx
+index e7e3ca2..8ef2cf0 100644
+--- a/web/src/components/MemoView/components/MemoHeader.tsx
++++ b/web/src/components/MemoView/components/MemoHeader.tsx
+@@ -18,6 +18,7 @@ import { MEMO_TIME_CONTROL_CLASSES } from "../constants";
+ import { useMemoViewContext, useMemoViewDerived } from "../MemoViewContext";
+ import { createMemoNavigationState, isMemoDetailPath } from "../navigation";
+ import type { MemoHeaderProps } from "../types";
++import CopyPlainTextButton from "./CopyPlainTextButton";
+ import MemoSpaceBadge from "./MemoSpaceBadge";
+ 
+ /** The card's trailing actions are the package's 24px ghost squares (`sm`), whether or not they are package buttons. */
+@@ -91,6 +92,7 @@ const MemoHeader: React.FC<MemoHeaderProps> = ({ cardRef, timeDisplay = "relativ
+             <ReactionSelector memo={memo} trigger={<Button variant="ghost" size="sm" icon={<SmilePlusIcon />} />} />
+           </span>
+         )}
++        <CopyPlainTextButton />
+ 
+         {showVisibility && memo.visibility !== Visibility.PRIVATE && (
+           // The audience is information, not an action: a hover card that a click or tap also opens.
+diff --git a/web/src/utils/plain-text.ts b/web/src/utils/plain-text.ts
+new file mode 100644
+index 0000000..d0c2e83
+--- /dev/null
++++ b/web/src/utils/plain-text.ts
+@@ -0,0 +1,64 @@
++import copy from "copy-to-clipboard";
++import { toast } from "@/lib/toast";
++
++/**
++ * Turns a memo's stored Markdown into text to paste where Markdown is not read (chat apps,
++ * social posts). The editor keeps literal characters literal by backslash-escaping them
++ * (`https\://`, `1\.`) and keeps an empty paragraph as a lone `\`; those escapes are the
++ * only thing removed here. Formatting marks such as `**` stay, and code is left untouched,
++ * since a backslash inside code is part of the code.
++ */
++const ESCAPED_PUNCTUATION = /\\([!-/:-@[-`{-~])/g;
++const FENCE = /^\s{0,3}(`{3,}|~{3,})/;
++
++const unescapeInline = (line: string): string => {
++  // Split on inline code spans (`code`, ``code``) and leave their insides as written.
++  const parts = line.split(/(`+[^`]*?`+)/);
++  return parts.map((part, index) => (index % 2 === 1 ? part : part.replace(ESCAPED_PUNCTUATION, "$1"))).join("");
++};
++
++export function markdownToPlainText(markdown: string): string {
++  let fence: string | null = null;
++  return markdown
++    .split("\n")
++    .map((line) => {
++      const fenceMatch = line.match(FENCE);
++      if (fence) {
++        if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = null;
++        return line;
++      }
++      if (fenceMatch) {
++        fence = fenceMatch[1];
++        return line;
++      }
++      // A paragraph that holds only a backslash is an empty line kept by the editor.
++      if (line.trim() === "\\") return "";
++      // A trailing backslash is a hard line break; the newline already carries it.
++      // An odd run of backslashes at the end means the last one is that break, not a literal.
++      const trailing = line.match(/\\+$/)?.[0].length ?? 0;
++      return unescapeInline(trailing % 2 === 1 ? line.slice(0, -1) : line);
++    })
++    .join("\n");
++}
++
++/**
++ * Labels for the copy actions of this fork. They live here rather than in the locale files
++ * so that following upstream never conflicts with them.
++ */
++const LABELS = {
++  en: { copyMarkdown: "Copy as Markdown", copyPlainText: "Copy as plain text", copiedPlainText: "Copied as plain text" },
++  zh: { copyMarkdown: "复制为 Markdown", copyPlainText: "复制为纯文本", copiedPlainText: "已复制为纯文本" },
++};
++
++/** In languages other than English and Chinese the Markdown item keeps upstream's translated label. */
++export const copyLabels = (language: string | undefined): { copyMarkdown?: string; copyPlainText: string; copiedPlainText: string } => {
++  if (language?.startsWith("zh")) return LABELS.zh;
++  if (language?.startsWith("en")) return LABELS.en;
++  return { ...LABELS.en, copyMarkdown: undefined };
++};
++
++/** Copies a memo's content as plain text and says so. */
++export const copyMemoAsPlainText = (markdown: string, language: string | undefined) => {
++  copy(markdownToPlainText(markdown));
++  toast.add({ title: copyLabels(language).copiedPlainText, type: "success" });
++};
+diff --git a/web/tests/plain-text.test.ts b/web/tests/plain-text.test.ts
+new file mode 100644
+index 0000000..4feaa2b
+--- /dev/null
++++ b/web/tests/plain-text.test.ts
+@@ -0,0 +1,19 @@
++import { describe, expect, it } from "vitest";
++import { markdownToPlainText } from "@/utils/plain-text";
++
++describe("markdownToPlainText", () => {
++  it("removes the editor's escapes and lone backslash lines", () => {
++    const input = "https\\://xhslink.com/o/abc\n\n第一段。\n\\\n1\\. 壁纸\n2\\. 资产 \\#tag";
++    expect(markdownToPlainText(input)).toBe("https://xhslink.com/o/abc\n\n第一段。\n\n1. 壁纸\n2. 资产 #tag");
++  });
++
++  it("drops a hard-break backslash but keeps an escaped one", () => {
++    expect(markdownToPlainText("line\\\nnext")).toBe("line\nnext");
++    expect(markdownToPlainText("path \\\\")).toBe("path \\");
++  });
++
++  it("leaves code as written", () => {
++    expect(markdownToPlainText("use `C:\\Users\\*` here \\*")).toBe("use `C:\\Users\\*` here *");
++    expect(markdownToPlainText("```\na\\.b\n\\\n```\nx\\.")).toBe("```\na\\.b\n\\\n```\nx.");
++  });
++});
+-- 
+2.43.0
+
