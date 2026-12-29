@@ -1,4 +1,4 @@
-From 78bb33aa938fe3a474d54e48b6d6d4068d4c2c17 Mon Sep 17 00:00:00 2001
+From ca6bf2564d0674f3d5d3691e31a3f180a04f21fd Mon Sep 17 00:00:00 2001
 From: Eidolux <FlynnSpace@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 14:24:55 +0700
 Subject: [PATCH] feat(web): copy a memo as plain text from its card and its
@@ -6,11 +6,13 @@ Subject: [PATCH] feat(web): copy a memo as plain text from its card and its
 
 ---
  .../MemoActionMenu/MemoActionMenu.tsx         |  8 ++-
+ .../MemoEditor/view/MemoContentView.tsx       |  8 +++
  .../components/CopyPlainTextButton.tsx        | 35 ++++++++++
  .../MemoView/components/MemoHeader.tsx        |  2 +
  web/src/utils/plain-text.ts                   | 64 +++++++++++++++++++
+ web/tests/memo-action-menu.test.tsx           |  2 +-
  web/tests/plain-text.test.ts                  | 19 ++++++
- 5 files changed, 127 insertions(+), 1 deletion(-)
+ 7 files changed, 136 insertions(+), 2 deletions(-)
  create mode 100644 web/src/components/MemoView/components/CopyPlainTextButton.tsx
  create mode 100644 web/src/utils/plain-text.ts
  create mode 100644 web/tests/plain-text.test.ts
@@ -48,6 +50,32 @@ index 4b604e4..7dbb5ba 100644
          </Menu.Item>
        </Menu.Popup>
      </Menu.SubmenuRoot>
+diff --git a/web/src/components/MemoEditor/view/MemoContentView.tsx b/web/src/components/MemoEditor/view/MemoContentView.tsx
+index 82b0530..4bfc7d9 100644
+--- a/web/src/components/MemoEditor/view/MemoContentView.tsx
++++ b/web/src/components/MemoEditor/view/MemoContentView.tsx
+@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
+ import { getCreatorHomePath } from "@/router/routes";
+ import type { Attachment } from "@/types/proto/api/attachment_service_pb";
+ import { findAnchorTarget } from "@/utils/markdown-manipulation";
++import { markdownToPlainText } from "@/utils/plain-text";
+ import { headingSlugs } from "./headings";
+ import LinkMetadataCard from "./LinkMetadataCard";
+ import { type LinkCardMount, linkCardsExtension } from "./linkCards";
+@@ -127,6 +128,13 @@ const MemoContentViewImpl = (props: MemoContentViewProps) => {
+         )}
+         onMouseUp={onClick}
+         onDoubleClick={onDoubleClick}
++        // The editor puts the selection's Markdown on the clipboard as its plain text, escapes
++        // included (https\://). Outside Memos that should read as the text on screen; the
++        // HTML copy, which Memos reads back on paste, keeps the Markdown.
++        onCopy={(event) => {
++          const text = event.clipboardData.getData("text/plain");
++          if (text) event.clipboardData.setData("text/plain", markdownToPlainText(text));
++        }}
+       >
+         <MemoMarkdown
+           editorRef={setEditor}
 diff --git a/web/src/components/MemoView/components/CopyPlainTextButton.tsx b/web/src/components/MemoView/components/CopyPlainTextButton.tsx
 new file mode 100644
 index 0000000..b69000b
@@ -179,6 +207,19 @@ index 0000000..d0c2e83
 +  copy(markdownToPlainText(markdown));
 +  toast.add({ title: copyLabels(language).copiedPlainText, type: "success" });
 +};
+diff --git a/web/tests/memo-action-menu.test.tsx b/web/tests/memo-action-menu.test.tsx
+index d79fc61..93e57f4 100644
+--- a/web/tests/memo-action-menu.test.tsx
++++ b/web/tests/memo-action-menu.test.tsx
+@@ -104,7 +104,7 @@ describe("MemoActionMenu", () => {
+ 
+   it.each([
+     ["memo.copy-link", "handleCopyLink"],
+-    ["memo.copy-content", "handleCopyContent"],
++    [/^(memo.copy-content|Copy as Markdown|复制为 Markdown)$/, "handleCopyContent"],
+   ] as const)("runs %s from the Copy submenu", async (label, handler) => {
+     await openMenu(memoOf());
+     fireEvent.click(screen.getByRole("menuitem", { name: "common.copy" }));
 diff --git a/web/tests/plain-text.test.ts b/web/tests/plain-text.test.ts
 new file mode 100644
 index 0000000..4feaa2b
